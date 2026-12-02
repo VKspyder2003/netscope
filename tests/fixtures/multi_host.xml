@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<nmaprun scanner="nmap" args="nmap -sS -sU -sV -O 10.0.0.0/24" start="1710001000" startstr="Sun Mar 10 10:00:00 2024" version="7.94" xmloutputversion="1.05">
+  <host>
+    <status state="up" reason="syn-ack"/>
+    <address addr="10.0.0.10" addrtype="ipv4"/>
+    <address addr="2001:db8::10" addrtype="ipv6"/>
+    <address addr="AA:BB:CC:DD:EE:FF" addrtype="mac" vendor="Acme Corp"/>
+    <hostnames>
+      <hostname name="app01.example.internal" type="PTR"/>
+      <hostname name="app01" type="user"/>
+    </hostnames>
+    <ports>
+      <port protocol="tcp" portid="22">
+        <state state="open" reason="syn-ack"/>
+        <service name="ssh" product="OpenSSH" version="9.2p1" extrainfo="Debian" method="probed" conf="10"/>
+      </port>
+      <port protocol="tcp" portid="443">
+        <state state="open" reason="syn-ack"/>
+        <service name="https" product="nginx" version="1.25.3" extrainfo="TLSv1.3" tunnel="ssl" method="probed" conf="10"/>
+      </port>
+      <port protocol="tcp" portid="8000">
+        <state state="closed" reason="reset"/>
+      </port>
+      <port protocol="udp" portid="53">
+        <state state="open|filtered" reason="no-response"/>
+        <service name="domain" product="ISC BIND" version="9.18.19" method="probed" conf="8"/>
+      </port>
+    </ports>
+    <os>
+      <osmatch name="Linux 6.1" accuracy="99" line="12345"/>
+      <osmatch name="Linux 5.15" accuracy="94" line="12300"/>
+    </os>
+  </host>
+  <host>
+    <status state="up" reason="echo-reply"/>
+    <address addr="10.0.0.20" addrtype="ipv4"/>
+    <hostnames>
+      <hostname name="db01.example.internal" type="PTR"/>
+    </hostnames>
+    <ports>
+      <port protocol="tcp" portid="5432">
+        <state state="filtered" reason="admin-prohibited"/>
+        <service name="postgresql"/>
+      </port>
+    </ports>
+  </host>
+  <runstats>
+    <finished time="1710001025" timestr="Sun Mar 10 10:00:25 2024" summary="Nmap done; 2 hosts up" elapsed="25.5" exit="success"/>
+  </runstats>
+</nmaprun>

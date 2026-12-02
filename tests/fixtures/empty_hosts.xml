@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<nmaprun scanner="nmap" version="7.94" args="nmap -sn 192.0.2.0/24">
+  <runstats>
+    <finished time="1710002005" timestr="Sun Mar 10 11:00:05 2024" elapsed="5.0" exit="success"/>
+  </runstats>
+</nmaprun>
