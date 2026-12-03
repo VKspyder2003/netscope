@@ -6,17 +6,60 @@ import sys
 
 from models import Host, Port, ScanResult
 from parser import NmapParseError, parse_nmap_xml
+from scanner import (
+    DEFAULT_PORTS,
+    DEFAULT_TIMEOUT_SECONDS,
+    ScannerError,
+    run_nmap_scan,
+)
 
 
 def build_cli_parser() -> argparse.ArgumentParser:
     """Build the command-line argument parser for NetScope."""
     cli = argparse.ArgumentParser(
-        description="NetScope — Parse Nmap XML scan output and export structured JSON."
+        description=(
+            "NetScope — Parse Nmap XML files or run authorized Nmap scans "
+            "and export structured JSON."
+        )
+    )
+
+    source_group = cli.add_mutually_exclusive_group()
+    source_group.add_argument(
+        "--xml",
+        default=None,
+        help="Path to an existing Nmap XML file (default when --target is omitted: sample_scan.xml)",
+    )
+    source_group.add_argument(
+        "--target",
+        default=None,
+        help="Single authorized IPv4 or IPv6 target address to scan with Nmap",
+    )
+
+    cli.add_argument(
+        "--scope",
+        default=None,
+        help="Authorized CIDR network scope containing --target (e.g. 127.0.0.1/32)",
     )
     cli.add_argument(
-        "--xml",
-        default="sample_scan.xml",
-        help="Path to an existing Nmap XML file (default: sample_scan.xml)",
+        "--ports",
+        default=None,
+        help=f"Comma-separated ports or ranges for live scan (default: {DEFAULT_PORTS})",
+    )
+    cli.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT_SECONDS,
+        help=f"Scan timeout in seconds (default: {DEFAULT_TIMEOUT_SECONDS})",
+    )
+    cli.add_argument(
+        "--os-detect",
+        action="store_true",
+        help="Enable optional Nmap OS detection (-O) during a live scan",
+    )
+    cli.add_argument(
+        "--nmap-path",
+        default=None,
+        help="Optional explicit path to the Nmap executable",
     )
     cli.add_argument(
         "-o",
@@ -116,19 +159,56 @@ def _read_xml_file(xml_path: Path) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the NetScope Phase 1 CLI and return a process exit code."""
+    """Run the NetScope CLI and return a process exit code."""
     cli = build_cli_parser()
     args = cli.parse_args(argv)
 
-    xml_path = Path(args.xml)
+    source_label: str
+    if args.target is not None:
+        if not args.scope:
+            print(
+                "Error: --target requires --scope to declare the authorized CIDR network.",
+                file=sys.stderr,
+            )
+            return 1
+        source_label = f"live scan of {args.target}"
+        try:
+            xml_text = run_nmap_scan(
+                args.target,
+                args.scope,
+                ports=args.ports,
+                enable_os_detection=args.os_detect,
+                timeout=args.timeout,
+                nmap_path=args.nmap_path,
+            )
+        except (ScannerError, ValueError) as exc:
+            print(f"Scan error: {exc}", file=sys.stderr)
+            return 1
+    else:
+        if args.scope is not None:
+            print(
+                "Error: --scope can only be used together with --target.",
+                file=sys.stderr,
+            )
+            return 1
+        xml_path = Path(args.xml or "sample_scan.xml")
+        source_label = str(xml_path)
+        try:
+            xml_text = _read_xml_file(xml_path)
+        except (
+            FileNotFoundError,
+            IsADirectoryError,
+            PermissionError,
+            UnicodeDecodeError,
+            OSError,
+        ) as exc:
+            print(f"Error reading XML file '{xml_path}': {exc}", file=sys.stderr)
+            return 1
+
     try:
-        xml_text = _read_xml_file(xml_path)
         scan_result = parse_nmap_xml(xml_text)
-    except (FileNotFoundError, IsADirectoryError, PermissionError, UnicodeDecodeError, OSError) as exc:
-        print(f"Error reading XML file '{xml_path}': {exc}", file=sys.stderr)
-        return 1
     except NmapParseError as exc:
-        print(f"Error parsing Nmap XML '{xml_path}': {exc}", file=sys.stderr)
+        print(f"Error parsing Nmap XML ({source_label}): {exc}", file=sys.stderr)
         return 1
 
     print(format_scan_summary(scan_result))

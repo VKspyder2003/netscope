@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from main import main
+from scanner import NmapNotFoundError, NmapTimeoutError
 
 
 def test_cli_reads_xml_and_prints_summary(
@@ -64,3 +66,102 @@ def test_cli_handles_malformed_xml_gracefully(
 
     assert exit_code == 1
     assert "Error parsing Nmap XML" in captured.err
+
+
+def test_cli_live_scan_exports_json_with_mocked_subprocess(
+    monkeypatch: pytest.MonkeyPatch,
+    multi_host_xml: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr("scanner.shutil.which", lambda _name: "/usr/bin/nmap")
+    monkeypatch.setattr(
+        "scanner.subprocess.run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0, stdout=multi_host_xml, stderr=""
+        ),
+    )
+
+    output_file = tmp_path / "results.json"
+    exit_code = main(
+        [
+            "--target",
+            "10.0.0.10",
+            "--scope",
+            "10.0.0.0/24",
+            "--output",
+            str(output_file),
+        ]
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert "NetScope Scan Summary" in captured.out
+    assert "10.0.0.10" in captured.out
+    assert "Exported JSON results" in captured.out
+    assert captured.err == ""
+
+    data = json.loads(output_file.read_text(encoding="utf-8"))
+    assert data["metadata"]["scanner"] == "nmap"
+    assert len(data["hosts"]) == 2
+
+
+def test_cli_target_requires_scope(capsys: pytest.CaptureFixture[str]) -> None:
+    exit_code = main(["--target", "127.0.0.1"])
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert "--target requires --scope" in captured.err
+
+
+def test_cli_scope_without_target_fails(capsys: pytest.CaptureFixture[str]) -> None:
+    exit_code = main(["--scope", "127.0.0.1/32"])
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert "--scope can only be used together with --target" in captured.err
+
+
+def test_cli_rejects_out_of_scope_target(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    exit_code = main(["--target", "192.168.1.50", "--scope", "127.0.0.1/32"])
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert "outside the authorized scope" in captured.err
+
+
+def test_cli_handles_missing_nmap_gracefully(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("scanner.shutil.which", lambda _name: None)
+
+    exit_code = main(["--target", "127.0.0.1", "--scope", "127.0.0.1/32"])
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert "Scan error:" in captured.err
+    assert "not found" in captured.err
+
+
+def test_cli_handles_scanner_exceptions_and_invalid_xml_gracefully(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def raise_missing(*_args: object, **_kwargs: object) -> str:
+        raise NmapNotFoundError("nmap missing")
+
+    monkeypatch.setattr("main.run_nmap_scan", raise_missing)
+    assert main(["--target", "127.0.0.1", "--scope", "127.0.0.1/32"]) == 1
+    assert "nmap missing" in capsys.readouterr().err
+
+    def raise_timeout(*_args: object, **_kwargs: object) -> str:
+        raise NmapTimeoutError("timed out")
+
+    monkeypatch.setattr("main.run_nmap_scan", raise_timeout)
+    assert main(["--target", "127.0.0.1", "--scope", "127.0.0.1/32"]) == 1
+    assert "timed out" in capsys.readouterr().err
+
+    monkeypatch.setattr("main.run_nmap_scan", lambda *_args, **_kwargs: "<broken>")
+    assert main(["--target", "127.0.0.1", "--scope", "127.0.0.1/32"]) == 1
+    assert "Error parsing Nmap XML" in capsys.readouterr().err
