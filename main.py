@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 import sys
 
+from analysis import AnalysisReport, Finding, SEVERITY_ORDER, analyze_scan
 from models import Host, Port, ScanResult
 from parser import NmapParseError, parse_nmap_xml
 from scanner import (
@@ -18,8 +19,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     """Build the command-line argument parser for NetScope."""
     cli = argparse.ArgumentParser(
         description=(
-            "NetScope — Parse Nmap XML files or run authorized Nmap scans "
-            "and export structured JSON."
+            "NetScope — Parse Nmap XML files or run authorized Nmap scans, "
+            "optionally analyze findings, and export structured JSON."
         )
     )
 
@@ -71,6 +72,16 @@ def build_cli_parser() -> argparse.ArgumentParser:
         "--json",
         action="store_true",
         help="Print the complete structured JSON output to stdout",
+    )
+    cli.add_argument(
+        "--analyze",
+        action="store_true",
+        help="Run the rule-based security analysis engine on the scan results",
+    )
+    cli.add_argument(
+        "--analysis-output",
+        default=None,
+        help="Optional path to export the structured security analysis report as JSON",
     )
     return cli
 
@@ -149,6 +160,61 @@ def format_scan_summary(scan_result: ScanResult) -> str:
     return "\n".join(lines)
 
 
+def _format_finding_block(index: int, finding: Finding) -> list[str]:
+    """Format a single analysis finding for the CLI security assessment."""
+    ports_display = (
+        ", ".join(port.format_short() for port in finding.affected_ports)
+        if finding.affected_ports
+        else "host-level"
+    )
+    lines = [
+        f"[{index}] {finding.title} ({finding.severity.value} | {finding.finding_type.value})",
+        f"    ID             : {finding.id} (rule: {finding.rule_id})",
+        f"    Category       : {finding.category}",
+        f"    Affected Host  : {finding.affected_host} | Ports: {ports_display}",
+        f"    Confidence     : {finding.confidence.value}",
+        "    Evidence       :",
+    ]
+    for item in finding.evidence:
+        lines.append(f"      - {item}")
+    lines.append(f"    Explanation    : {finding.description}")
+    lines.append(f"    Recommendation : {finding.recommendation}")
+    return lines
+
+
+def format_analysis_summary(report: AnalysisReport) -> str:
+    """Render a readable text summary of a NetScope AnalysisReport."""
+    severity_counts = ", ".join(
+        f"{sev.value}: {report.counts_by_severity.get(sev.value, 0)}"
+        for sev in SEVERITY_ORDER
+    )
+    type_counts = ", ".join(
+        f"{label}: {count}" for label, count in report.counts_by_finding_type.items()
+    )
+
+    lines = [
+        "",
+        "NetScope Security Analysis",
+        "==========================",
+        f"Hosts Analyzed : {report.total_hosts_analyzed}",
+        f"Ports Analyzed : {report.total_ports_analyzed}",
+        f"Total Findings : {report.total_findings}",
+        f"By Severity    : {severity_counts}",
+        f"By Type        : {type_counts}",
+        f"Assessment     : {report.overall_assessment}",
+    ]
+
+    if not report.findings:
+        lines.append("\nNo security findings recorded.")
+        return "\n".join(lines)
+
+    for idx, finding in enumerate(report.findings, start=1):
+        lines.append("")
+        lines.extend(_format_finding_block(idx, finding))
+
+    return "\n".join(lines)
+
+
 def _read_xml_file(xml_path: Path) -> str:
     """Validate and read an Nmap XML file from disk."""
     if not xml_path.exists():
@@ -156,6 +222,13 @@ def _read_xml_file(xml_path: Path) -> str:
     if not xml_path.is_file():
         raise IsADirectoryError(f"XML path is not a file: {xml_path}")
     return xml_path.read_text(encoding="utf-8")
+
+
+def _write_json_file(output_path: Path, content: str, label: str) -> None:
+    """Write formatted JSON content to disk, creating parent directories if needed."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(content + "\n", encoding="utf-8")
+    print(f"\nExported {label} to {output_path.resolve()}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -219,12 +292,29 @@ def main(argv: list[str] | None = None) -> int:
     if args.output:
         output_path = Path(args.output)
         try:
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.write_text(scan_result.to_json(indent=2) + "\n", encoding="utf-8")
+            _write_json_file(output_path, scan_result.to_json(indent=2), "JSON results")
         except OSError as exc:
             print(f"Error writing JSON output '{output_path}': {exc}", file=sys.stderr)
             return 1
-        print(f"\nExported JSON results to {output_path.resolve()}")
+
+    if args.analyze or args.analysis_output:
+        report = analyze_scan(scan_result)
+        if args.analyze:
+            print(format_analysis_summary(report))
+        if args.analysis_output:
+            analysis_path = Path(args.analysis_output)
+            try:
+                _write_json_file(
+                    analysis_path,
+                    report.to_json(indent=2),
+                    "analysis report JSON",
+                )
+            except OSError as exc:
+                print(
+                    f"Error writing analysis output '{analysis_path}': {exc}",
+                    file=sys.stderr,
+                )
+                return 1
 
     return 0
 

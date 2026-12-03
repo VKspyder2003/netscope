@@ -165,3 +165,89 @@ def test_cli_handles_scanner_exceptions_and_invalid_xml_gracefully(
     monkeypatch.setattr("main.run_nmap_scan", lambda *_args, **_kwargs: "<broken>")
     assert main(["--target", "127.0.0.1", "--scope", "127.0.0.1/32"]) == 1
     assert "Error parsing Nmap XML" in capsys.readouterr().err
+
+
+def test_cli_xml_analyze_prints_security_summary_without_modifying_scan_json(
+    fixtures_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    xml_file = fixtures_dir / "multi_host.xml"
+    scan_json = tmp_path / "scan.json"
+    analysis_json = tmp_path / "analysis.json"
+
+    exit_code = main(
+        [
+            "--xml",
+            str(xml_file),
+            "--output",
+            str(scan_json),
+            "--analyze",
+            "--analysis-output",
+            str(analysis_json),
+        ]
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert "NetScope Scan Summary" in captured.out
+    assert "NetScope Security Analysis" in captured.out
+    assert "Exported JSON results" in captured.out
+    assert "Exported analysis report JSON" in captured.out
+    assert captured.err == ""
+
+    scan_data = json.loads(scan_json.read_text(encoding="utf-8"))
+    assert "metadata" in scan_data and "hosts" in scan_data
+    assert "findings" not in scan_data
+
+    analysis_data = json.loads(analysis_json.read_text(encoding="utf-8"))
+    assert analysis_data["summary"]["total_hosts_analyzed"] == 2
+    assert analysis_data["summary"]["total_findings"] > 0
+    assert isinstance(analysis_data["findings"], list)
+
+
+def test_cli_live_scan_with_analyze_runs_nmap_once(
+    monkeypatch: pytest.MonkeyPatch,
+    multi_host_xml: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    call_count = 0
+
+    def fake_run_scan(*_args: object, **_kwargs: object) -> str:
+        nonlocal call_count
+        call_count += 1
+        return multi_host_xml
+
+    monkeypatch.setattr("main.run_nmap_scan", fake_run_scan)
+    analysis_json = tmp_path / "live_analysis.json"
+
+    exit_code = main(
+        [
+            "--target",
+            "10.0.0.10",
+            "--scope",
+            "10.0.0.0/24",
+            "--analyze",
+            "--analysis-output",
+            str(analysis_json),
+        ]
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert call_count == 1
+    assert "NetScope Scan Summary" in captured.out
+    assert "NetScope Security Analysis" in captured.out
+    assert analysis_json.is_file()
+
+
+def test_cli_without_analyze_does_not_print_analysis_section(
+    fixtures_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    xml_file = fixtures_dir / "multi_host.xml"
+
+    exit_code = main(["--xml", str(xml_file)])
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert "NetScope Scan Summary" in captured.out
+    assert "NetScope Security Analysis" not in captured.out
