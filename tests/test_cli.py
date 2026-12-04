@@ -251,3 +251,161 @@ def test_cli_without_analyze_does_not_print_analysis_section(
     assert exit_code == 0
     assert "NetScope Scan Summary" in captured.out
     assert "NetScope Security Analysis" not in captured.out
+
+
+def test_cli_exports_html_report_from_xml(
+    fixtures_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    xml_file = fixtures_dir / "multi_host.xml"
+    report_html = tmp_path / "reports" / "report.html"
+
+    exit_code = main(
+        [
+            "--xml",
+            str(xml_file),
+            "--analyze",
+            "--report-output",
+            str(report_html),
+            "--report-format",
+            "html",
+        ]
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert report_html.is_file()
+    content = report_html.read_text(encoding="utf-8")
+    assert "<!DOCTYPE html>" in content
+    assert "Executive Dashboard" in content
+    assert "10.0.0.10" in content
+    assert "Exported HTML security report" in captured.out
+
+
+def test_cli_exports_json_report_and_analysis_output_together(
+    fixtures_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    xml_file = fixtures_dir / "multi_host.xml"
+    scan_json = tmp_path / "scan.json"
+    analysis_json = tmp_path / "analysis.json"
+    report_json = tmp_path / "report.json"
+
+    exit_code = main(
+        [
+            "--xml",
+            str(xml_file),
+            "--output",
+            str(scan_json),
+            "--analyze",
+            "--analysis-output",
+            str(analysis_json),
+            "--report-output",
+            str(report_json),
+            "--report-format",
+            "json",
+        ]
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert scan_json.is_file()
+    assert analysis_json.is_file()
+    assert report_json.is_file()
+    assert "Exported JSON security report" in captured.out
+
+    # Ensure distinct backward-compatible schemas
+    assert "metadata" in json.loads(scan_json.read_text(encoding="utf-8"))
+    assert "summary" in json.loads(analysis_json.read_text(encoding="utf-8"))
+    report_payload = json.loads(report_json.read_text(encoding="utf-8"))
+    assert "report_metadata" in report_payload
+    assert "executive_summary" in report_payload
+    assert "prioritized_findings" in report_payload
+
+
+def test_cli_live_scan_with_html_report_runs_nmap_once(
+    monkeypatch: pytest.MonkeyPatch,
+    multi_host_xml: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    call_count = 0
+
+    def fake_run_scan(*_args: object, **_kwargs: object) -> str:
+        nonlocal call_count
+        call_count += 1
+        return multi_host_xml
+
+    monkeypatch.setattr("main.run_nmap_scan", fake_run_scan)
+    report_html = tmp_path / "live_report.html"
+
+    exit_code = main(
+        [
+            "--target",
+            "10.0.0.10",
+            "--scope",
+            "10.0.0.0/24",
+            "--analyze",
+            "--report-output",
+            str(report_html),
+            "--report-format",
+            "html",
+        ]
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert call_count == 1
+    assert report_html.is_file()
+    assert "10.0.0.0/24" in report_html.read_text(encoding="utf-8")
+    assert captured.err == ""
+
+
+def test_cli_report_validation_and_write_error_handling(
+    fixtures_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    xml_file = fixtures_dir / "multi_host.xml"
+
+    # --report-output without --analyze
+    assert (
+        main(["--xml", str(xml_file), "--report-output", str(tmp_path / "r.html")]) == 1
+    )
+    assert "--report-output requires --analyze" in capsys.readouterr().err
+
+    # --report-format without --report-output
+    assert main(["--xml", str(xml_file), "--analyze", "--report-format", "html"]) == 1
+    assert "--report-format requires --report-output" in capsys.readouterr().err
+
+    # Invalid report format
+    assert (
+        main(
+            [
+                "--xml",
+                str(xml_file),
+                "--analyze",
+                "--report-output",
+                str(tmp_path / "r.xml"),
+                "--report-format",
+                "xml",
+            ]
+        )
+        == 1
+    )
+    assert "Unsupported report format" in capsys.readouterr().err
+
+    # Parent path is an existing file -> OSError handled cleanly
+    blocker_file = tmp_path / "not_a_dir"
+    blocker_file.write_text("occupied", encoding="utf-8")
+    assert (
+        main(
+            [
+                "--xml",
+                str(xml_file),
+                "--analyze",
+                "--report-output",
+                str(blocker_file / "report.html"),
+                "--report-format",
+                "html",
+            ]
+        )
+        == 1
+    )
+    assert "Error writing HTML report" in capsys.readouterr().err

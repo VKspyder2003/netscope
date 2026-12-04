@@ -7,6 +7,11 @@ import sys
 from analysis import AnalysisReport, Finding, SEVERITY_ORDER, analyze_scan
 from models import Host, Port, ScanResult
 from parser import NmapParseError, parse_nmap_xml
+from reporting import (
+    export_html_report,
+    export_json_report,
+    generate_security_report,
+)
 from scanner import (
     DEFAULT_PORTS,
     DEFAULT_TIMEOUT_SECONDS,
@@ -14,13 +19,15 @@ from scanner import (
     run_nmap_scan,
 )
 
+SUPPORTED_REPORT_FORMATS = {"html", "json"}
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     """Build the command-line argument parser for NetScope."""
     cli = argparse.ArgumentParser(
         description=(
             "NetScope — Parse Nmap XML files or run authorized Nmap scans, "
-            "optionally analyze findings, and export structured JSON."
+            "optionally analyze findings, and export structured JSON or HTML reports."
         )
     )
 
@@ -82,6 +89,16 @@ def build_cli_parser() -> argparse.ArgumentParser:
         "--analysis-output",
         default=None,
         help="Optional path to export the structured security analysis report as JSON",
+    )
+    cli.add_argument(
+        "--report-output",
+        default=None,
+        help="Optional path to export a comprehensive security assessment report (requires --analyze)",
+    )
+    cli.add_argument(
+        "--report-format",
+        default=None,
+        help="Format for --report-output: 'html' or 'json' (inferred from extension if omitted)",
     )
     return cli
 
@@ -231,10 +248,45 @@ def _write_json_file(output_path: Path, content: str, label: str) -> None:
     print(f"\nExported {label} to {output_path.resolve()}")
 
 
+def _resolve_report_options(args: argparse.Namespace) -> tuple[bool, str | None]:
+    """Validate report CLI options and resolve the target report format."""
+    if args.report_format is not None and not args.report_output:
+        raise ValueError(
+            "--report-format requires --report-output to specify the destination file."
+        )
+
+    if args.report_output is None:
+        return False, None
+
+    if not args.analyze:
+        raise ValueError(
+            "--report-output requires --analyze to generate a security assessment report."
+        )
+
+    if args.report_format is not None:
+        fmt = args.report_format.strip().lower()
+    else:
+        fmt = "json" if Path(args.report_output).suffix.lower() == ".json" else "html"
+
+    if fmt not in SUPPORTED_REPORT_FORMATS:
+        raise ValueError(
+            f"Unsupported report format '{args.report_format}'. "
+            f"Supported formats: {', '.join(sorted(SUPPORTED_REPORT_FORMATS))}."
+        )
+
+    return True, fmt
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the NetScope CLI and return a process exit code."""
     cli = build_cli_parser()
     args = cli.parse_args(argv)
+
+    try:
+        should_generate_report, report_format = _resolve_report_options(args)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
     source_label: str
     if args.target is not None:
@@ -298,15 +350,15 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
     if args.analyze or args.analysis_output:
-        report = analyze_scan(scan_result)
+        analysis_report = analyze_scan(scan_result)
         if args.analyze:
-            print(format_analysis_summary(report))
+            print(format_analysis_summary(analysis_report))
         if args.analysis_output:
             analysis_path = Path(args.analysis_output)
             try:
                 _write_json_file(
                     analysis_path,
-                    report.to_json(indent=2),
+                    analysis_report.to_json(indent=2),
                     "analysis report JSON",
                 )
             except OSError as exc:
@@ -315,6 +367,26 @@ def main(argv: list[str] | None = None) -> int:
                     file=sys.stderr,
                 )
                 return 1
+
+        if should_generate_report and args.report_output:
+            security_report = generate_security_report(
+                scan_result,
+                analysis_report,
+                scope=args.scope,
+            )
+            report_path = Path(args.report_output)
+            try:
+                if report_format == "json":
+                    saved = export_json_report(security_report, report_path)
+                else:
+                    saved = export_html_report(security_report, report_path)
+            except OSError as exc:
+                print(
+                    f"Error writing {report_format.upper()} report '{report_path}': {exc}",
+                    file=sys.stderr,
+                )
+                return 1
+            print(f"\nExported {report_format.upper()} security report to {saved.resolve()}")
 
     return 0
 
