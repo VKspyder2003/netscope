@@ -8,11 +8,13 @@ from analysis import analyze_scan
 from models import Host, HostAddress, OSMatch, Port, ScanResult, Service
 from parser import parse_nmap_xml
 from reporting import (
+    DEFAULT_REPORTS_DIR,
     export_html_report,
     export_json_report,
     format_json_report,
     generate_security_report,
     render_html_report,
+    resolve_output_path,
 )
 
 
@@ -267,3 +269,27 @@ def test_sample_scan_regression_report() -> None:
     assert report.risk_distribution["by_severity"]["Low"] == 1
     assert report.risk_distribution["by_severity"]["Informational"] == 6
     assert report.coverage_assessment.unreachable_hosts == ["192.168.10.99"]
+
+
+def test_relative_exports_route_into_reports_generated(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    assert resolve_output_path("report.html") == DEFAULT_REPORTS_DIR / "report.html"
+    assert resolve_output_path("nested/scan.json") == DEFAULT_REPORTS_DIR / "nested" / "scan.json"
+    assert resolve_output_path("reports_generated/report.html") == Path("reports_generated/report.html")
+    abs_path = tmp_path / "explicit.json"
+    assert resolve_output_path(abs_path) == abs_path
+
+    scan = _sample_multi_host_scan()
+    analysis = analyze_scan(scan)
+    report = generate_security_report(scan, analysis)
+
+    html_dest = export_html_report(report, "relative_report.html")
+    json_dest = export_json_report(report, "relative_report.json")
+
+    assert html_dest == Path("reports_generated/relative_report.html")
+    assert json_dest == Path("reports_generated/relative_report.json")
+    assert (tmp_path / "reports_generated" / "relative_report.html").is_file()
+    assert (tmp_path / "reports_generated" / "relative_report.json").is_file()

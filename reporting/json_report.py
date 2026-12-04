@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from reporting.models import SecurityReport
+from reporting.paths import resolve_output_path
 
 
 def format_json_report(report: SecurityReport, *, indent: int = 2) -> str:
@@ -17,7 +18,7 @@ def export_json_report(
     indent: int = 2,
 ) -> Path:
     """Write a formatted SecurityReport JSON document to disk."""
-    destination = Path(output_path)
+    destination = resolve_output_path(output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(format_json_report(report, indent=indent) + "\n", encoding="utf-8")
     return destination

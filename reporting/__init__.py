@@ -11,6 +11,7 @@ from reporting.models import (
     ReportMetadata,
     SecurityReport,
 )
+from reporting.paths import DEFAULT_REPORTS_DIR, resolve_output_path
 from reporting.prioritization import (
     PRIORITY_GROUP_DESCRIPTIONS,
     PRIORITY_GROUP_ORDER,
@@ -21,6 +22,7 @@ from reporting.prioritization import (
 
 __all__ = [
     "CoverageAssessment",
+    "DEFAULT_REPORTS_DIR",
     "ExecutiveSummary",
     "HostSummary",
     "PRIORITY_GROUP_DESCRIPTIONS",
@@ -36,4 +38,5 @@ __all__ = [
     "generate_security_report",
     "prioritize_findings",
     "render_html_report",
+    "resolve_output_path",
 ]

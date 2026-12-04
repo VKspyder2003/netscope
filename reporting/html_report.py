@@ -7,6 +7,7 @@ from typing import Any
 from analysis.models import FindingType
 from analysis.severity import SEVERITY_ORDER, Severity
 from reporting.models import HostSummary, ReportFinding, SecurityReport
+from reporting.paths import resolve_output_path
 from reporting.prioritization import PRIORITY_GROUP_ORDER, PriorityGroup
 
 _SEVERITY_CSS_CLASS: dict[str, str] = {
@@ -617,7 +618,7 @@ def render_html_report(report: SecurityReport) -> str:
 
 def export_html_report(report: SecurityReport, output_path: str | Path) -> Path:
     """Write a standalone HTML SecurityReport document to disk."""
-    destination = Path(output_path)
+    destination = resolve_output_path(output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(render_html_report(report), encoding="utf-8")
     return destination

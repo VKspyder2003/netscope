@@ -409,3 +409,32 @@ def test_cli_report_validation_and_write_error_handling(
         == 1
     )
     assert "Error writing HTML report" in capsys.readouterr().err
+
+
+def test_cli_relative_outputs_route_into_reports_generated(
+    fixtures_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    xml_file = fixtures_dir / "multi_host.xml"
+
+    exit_code = main(
+        [
+            "--xml",
+            str(xml_file),
+            "--output",
+            "results.json",
+            "--analyze",
+            "--analysis-output",
+            "analysis.json",
+            "--report-output",
+            "report.html",
+            "--report-format",
+            "html",
+        ]
+    )
+
+    assert exit_code == 0
+    out_dir = tmp_path / "reports_generated"
+    assert (out_dir / "results.json").is_file()
+    assert (out_dir / "analysis.json").is_file()
+    assert (out_dir / "report.html").is_file()

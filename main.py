@@ -11,6 +11,7 @@ from reporting import (
     export_html_report,
     export_json_report,
     generate_security_report,
+    resolve_output_path,
 )
 from scanner import (
     DEFAULT_PORTS,
@@ -242,10 +243,11 @@ def _read_xml_file(xml_path: Path) -> str:
 
 
 def _write_json_file(output_path: Path, content: str, label: str) -> None:
-    """Write formatted JSON content to disk, creating parent directories if needed."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(content + "\n", encoding="utf-8")
-    print(f"\nExported {label} to {output_path.resolve()}")
+    """Write formatted JSON content to disk inside reports_generated/ when relative."""
+    destination = resolve_output_path(output_path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(content + "\n", encoding="utf-8")
+    print(f"\nExported {label} to {destination.resolve()}")
 
 
 def _resolve_report_options(args: argparse.Namespace) -> tuple[bool, str | None]:
@@ -345,7 +347,7 @@ def main(argv: list[str] | None = None) -> int:
         output_path = Path(args.output)
         try:
             _write_json_file(output_path, scan_result.to_json(indent=2), "JSON results")
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             print(f"Error writing JSON output '{output_path}': {exc}", file=sys.stderr)
             return 1
 
@@ -361,7 +363,7 @@ def main(argv: list[str] | None = None) -> int:
                     analysis_report.to_json(indent=2),
                     "analysis report JSON",
                 )
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 print(
                     f"Error writing analysis output '{analysis_path}': {exc}",
                     file=sys.stderr,
@@ -380,7 +382,7 @@ def main(argv: list[str] | None = None) -> int:
                     saved = export_json_report(security_report, report_path)
                 else:
                     saved = export_html_report(security_report, report_path)
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 print(
                     f"Error writing {report_format.upper()} report '{report_path}': {exc}",
                     file=sys.stderr,

@@ -15,6 +15,7 @@ env/
 htmlcov/
 
 # Local CLI output artifacts
+reports_generated/
 results.json
 scan_results.json
 
