@@ -438,3 +438,170 @@ def test_cli_relative_outputs_route_into_reports_generated(
     assert (out_dir / "results.json").is_file()
     assert (out_dir / "analysis.json").is_file()
     assert (out_dir / "report.html").is_file()
+
+
+def test_cli_hostname_and_url_scan_preserves_target_identity_and_runs_once(
+    monkeypatch: pytest.MonkeyPatch,
+    multi_host_xml: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import socket
+
+    dns_calls = 0
+    nmap_calls = 0
+    captured_cmd: list[str] = []
+
+    def fake_getaddrinfo(*_args: object, **_kwargs: object) -> list[tuple[int, int, int, str, tuple[str, int]]]:
+        nonlocal dns_calls
+        dns_calls += 1
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.113.10", 0))]
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+        nonlocal nmap_calls
+        nmap_calls += 1
+        captured_cmd.extend(cmd)
+        return SimpleNamespace(returncode=0, stdout=multi_host_xml, stderr="")
+
+    monkeypatch.setattr("target_resolver.socket.getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr("scanner.shutil.which", lambda _name: "/usr/bin/nmap")
+    monkeypatch.setattr("scanner.subprocess.run", fake_run)
+
+    scan_out = tmp_path / "scan.json"
+    analysis_out = tmp_path / "analysis.json"
+    report_json = tmp_path / "report.json"
+    report_html = tmp_path / "report.html"
+
+    exit_code = main(
+        [
+            "--target",
+            "https://scanme.example.org:8443/example/path?a=1#frag",
+            "--scope",
+            "scanme.example.org",
+            "--output",
+            str(scan_out),
+            "--analyze",
+            "--analysis-output",
+            str(analysis_out),
+            "--report-output",
+            str(report_html),
+            "--report-format",
+            "html",
+        ]
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert dns_calls == 1
+    assert nmap_calls == 1
+    assert captured_cmd[-1] == "203.0.113.10"
+    assert "NetScope Target Resolution" in captured.out
+    assert "Hostname        : scanme.example.org" in captured.out
+    assert "Selected IP     : 203.0.113.10" in captured.out
+    assert "URL port 8443 is ignored" in captured.out
+    assert "User Target  : https://scanme.example.org:8443/example/path?a=1#frag" in captured.out
+    assert "Scanned IP   : 203.0.113.10" in captured.out
+
+    # Scan JSON retains target metadata while preserving Nmap-detected hostnames untouched
+    scan_data = json.loads(scan_out.read_text(encoding="utf-8"))
+    assert scan_data["target_metadata"]["original_target"] == "https://scanme.example.org:8443/example/path?a=1#frag"
+    assert scan_data["target_metadata"]["normalized_hostname"] == "scanme.example.org"
+    assert scan_data["target_metadata"]["scanned_ip"] == "203.0.113.10"
+    assert scan_data["hosts"][0]["hostnames"] == ["app01.example.internal", "app01"]
+
+    # Analysis JSON preserves target_metadata
+    analysis_data = json.loads(analysis_out.read_text(encoding="utf-8"))
+    assert analysis_data["target_metadata"]["normalized_hostname"] == "scanme.example.org"
+
+    # HTML report includes user target, hostname, and scanned IP
+    html_text = report_html.read_text(encoding="utf-8")
+    assert "scanme.example.org" in html_text
+    assert "203.0.113.10" in html_text
+    assert "exact_hostname" in html_text
+
+    # Also verify JSON SecurityReport preserves target_metadata
+    assert (
+        main(
+            [
+                "--target",
+                "scanme.example.org",
+                "--scope",
+                "203.0.113.0/24",
+                "--analyze",
+                "--report-output",
+                str(report_json),
+                "--report-format",
+                "json",
+            ]
+        )
+        == 0
+    )
+    report_data = json.loads(report_json.read_text(encoding="utf-8"))
+    assert report_data["scan_metadata"]["target_metadata"]["normalized_hostname"] == "scanme.example.org"
+    assert report_data["scan_metadata"]["target_metadata"]["authorization_scope_type"] == "cidr"
+
+
+def test_cli_resolved_ip_selection_and_rejection_cases(
+    monkeypatch: pytest.MonkeyPatch,
+    multi_host_xml: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import socket
+
+    monkeypatch.setattr(
+        "target_resolver.socket.getaddrinfo",
+        lambda *_args, **_kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.113.10", 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.113.20", 0)),
+        ],
+    )
+    monkeypatch.setattr("scanner.shutil.which", lambda _name: "/usr/bin/nmap")
+
+    captured_cmd: list[str] = []
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+        captured_cmd.extend(cmd)
+        return SimpleNamespace(returncode=0, stdout=multi_host_xml, stderr="")
+
+    monkeypatch.setattr("scanner.subprocess.run", fake_run)
+
+    # Ambiguous without --resolved-ip -> exit 1 with available IPs listed
+    assert main(["--target", "dual.example.org", "--scope", "dual.example.org"]) == 1
+    err = capsys.readouterr().err
+    assert "203.0.113.10" in err and "203.0.113.20" in err
+
+    # With --resolved-ip -> scans chosen IP
+    assert (
+        main(
+            [
+                "--target",
+                "dual.example.org",
+                "--scope",
+                "dual.example.org",
+                "--resolved-ip",
+                "203.0.113.20",
+            ]
+        )
+        == 0
+    )
+    assert captured_cmd[-1] == "203.0.113.20"
+
+    # Out-of-scope CIDR for selected IP -> exit 1
+    assert (
+        main(
+            [
+                "--target",
+                "dual.example.org",
+                "--scope",
+                "203.0.113.10/32",
+                "--resolved-ip",
+                "203.0.113.20",
+            ]
+        )
+        == 1
+    )
+    assert "outside the authorized scope" in capsys.readouterr().err
+
+    # --resolved-ip without --target -> exit 1
+    assert main(["--resolved-ip", "203.0.113.20"]) == 1
+    assert "--resolved-ip can only be used together with --target" in capsys.readouterr().err

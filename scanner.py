@@ -7,6 +7,16 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from target_resolver import (
+    AmbiguousTargetError,
+    AuthorizedScanTarget,
+    DNSResolutionError,
+    InvalidTargetError,
+    TargetOutOfScopeError,
+    TargetResolutionError,
+    prepare_scan_target,
+)
+
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
@@ -20,14 +30,6 @@ class ScannerError(Exception):
 
 class NmapNotFoundError(ScannerError):
     """Raised when the Nmap executable cannot be located."""
-
-
-class InvalidTargetError(ScannerError):
-    """Raised when a target IP address, scope CIDR, or port specification is invalid."""
-
-
-class TargetOutOfScopeError(ScannerError):
-    """Raised when a target IP address falls outside the declared authorized scope."""
 
 
 class NmapExecutionError(ScannerError):
@@ -186,12 +188,21 @@ def run_nmap_scan(
     enable_os_detection: bool = False,
     timeout: int | float = DEFAULT_TIMEOUT_SECONDS,
     nmap_path: str | Path | None = None,
+    resolved_ip: str | None = None,
+    authorized_target: AuthorizedScanTarget | None = None,
 ) -> str:
-    """Validate target/scope, execute Nmap safely, and return its XML stdout."""
+    """Validate target/scope, execute Nmap against the pinned IP, and return XML stdout."""
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise ValueError("Scan timeout must be a positive number of seconds.")
 
-    target_ip, _ = validate_target_in_scope(target, scope)
+    if authorized_target is None:
+        authorized_target = prepare_scan_target(
+            target,
+            scope,
+            resolved_ip=resolved_ip,
+        )
+
+    target_ip = authorized_target.selected_ip
     normalized_ports = validate_ports(ports)
     executable = find_nmap_executable(nmap_path)
     command = build_nmap_command(
@@ -241,3 +252,24 @@ def run_nmap_scan(
         )
 
     return completed.stdout
+
+
+__all__ = [
+    "AmbiguousTargetError",
+    "AuthorizedScanTarget",
+    "DEFAULT_PORTS",
+    "DEFAULT_TIMEOUT_SECONDS",
+    "DNSResolutionError",
+    "InvalidTargetError",
+    "NmapExecutionError",
+    "NmapNotFoundError",
+    "NmapTimeoutError",
+    "ScannerError",
+    "TargetOutOfScopeError",
+    "TargetResolutionError",
+    "build_nmap_command",
+    "find_nmap_executable",
+    "run_nmap_scan",
+    "validate_ports",
+    "validate_target_in_scope",
+]

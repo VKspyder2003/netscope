@@ -119,10 +119,11 @@ class AnalysisReport:
     )
     findings: list[Finding] = field(default_factory=list)
     overall_assessment: str = ""
+    target_metadata: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable dictionary representation."""
-        return {
+        payload: dict[str, Any] = {
             "summary": {
                 "total_hosts_analyzed": self.total_hosts_analyzed,
                 "total_ports_analyzed": self.total_ports_analyzed,
@@ -133,6 +134,9 @@ class AnalysisReport:
             },
             "findings": [finding.to_dict() for finding in self.findings],
         }
+        if self.target_metadata is not None:
+            payload["target_metadata"] = dict(self.target_metadata)
+        return payload
 
     def to_json(self, indent: int = 2) -> str:
         """Serialize the analysis report to a formatted JSON string."""

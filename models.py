@@ -116,10 +116,11 @@ class ScanResult:
     exit_status: str | None = None
     summary: str | None = None
     hosts: list[Host] = field(default_factory=list)
+    target_metadata: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable dictionary representation."""
-        return {
+        payload: dict[str, Any] = {
             "metadata": {
                 "scanner": self.scanner,
                 "nmap_version": self.nmap_version,
@@ -134,6 +135,9 @@ class ScanResult:
             },
             "hosts": [host.to_dict() for host in self.hosts],
         }
+        if self.target_metadata is not None:
+            payload["target_metadata"] = dict(self.target_metadata)
+        return payload
 
     def to_json(self, indent: int = 2) -> str:
         """Serialize the scan result to a formatted JSON string."""

@@ -539,7 +539,7 @@ def generate_security_report(
         if len(hosts) > 1
     }
 
-    scan_metadata = {
+    scan_metadata: dict[str, Any] = {
         "scanner": scan_result.scanner,
         "nmap_version": scan_result.nmap_version,
         "args": scan_result.args,
@@ -549,6 +549,8 @@ def generate_security_report(
         "exit_status": scan_result.exit_status,
         "summary": scan_result.summary,
     }
+    if scan_result.target_metadata is not None:
+        scan_metadata["target_metadata"] = dict(scan_result.target_metadata)
 
     analysis_summary = {
         "total_hosts_analyzed": analysis_report.total_hosts_analyzed,

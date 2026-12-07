@@ -111,4 +111,9 @@ def analyze_scan(
             counts_by_severity,
             counts_by_finding_type,
         ),
+        target_metadata=(
+            dict(scan_result.target_metadata)
+            if scan_result.target_metadata is not None
+            else None
+        ),
     )

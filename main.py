@@ -19,6 +19,11 @@ from scanner import (
     ScannerError,
     run_nmap_scan,
 )
+from target_resolver import (
+    AuthorizedScanTarget,
+    TargetResolutionError,
+    prepare_scan_target,
+)
 
 SUPPORTED_REPORT_FORMATS = {"html", "json"}
 
@@ -41,13 +46,24 @@ def build_cli_parser() -> argparse.ArgumentParser:
     source_group.add_argument(
         "--target",
         default=None,
-        help="Single authorized IPv4 or IPv6 target address to scan with Nmap",
+        help="Authorized IPv4/IPv6 address, hostname, or HTTP/HTTPS URL to scan with Nmap",
     )
 
     cli.add_argument(
         "--scope",
         default=None,
-        help="Authorized CIDR network scope containing --target (e.g. 127.0.0.1/32)",
+        help=(
+            "Authorized CIDR network or exact hostname scope containing --target "
+            "(e.g. 127.0.0.1/32 or scanme.nmap.org)"
+        ),
+    )
+    cli.add_argument(
+        "--resolved-ip",
+        default=None,
+        help=(
+            "Explicit IPv4/IPv6 address to select when a hostname resolves to "
+            "multiple DNS records"
+        ),
     )
     cli.add_argument(
         "--ports",
@@ -154,6 +170,43 @@ def _format_host_block(index: int, host: Host) -> list[str]:
     return lines
 
 
+def format_target_resolution(
+    authorized_target: AuthorizedScanTarget,
+    *,
+    effective_ports: str,
+) -> str:
+    """Render target normalization, DNS resolution, and authorization details."""
+    res = authorized_target.resolution
+    resolved_list = ", ".join(str(addr) for addr in authorized_target.resolved_addresses)
+    auth_label = (
+        f"Exact hostname scope verified ({authorized_target.scope})"
+        if authorized_target.scope_type == "exact_hostname"
+        else f"CIDR scope verified ({authorized_target.scope})"
+    )
+
+    lines = [
+        "NetScope Target Resolution",
+        "==========================",
+        f"Original Target : {res.original_target}",
+    ]
+    if res.hostname is not None:
+        lines.append(f"Hostname        : {res.hostname}")
+    lines.extend(
+        [
+            f"Resolved IPs    : {resolved_list}",
+            f"Selected IP     : {authorized_target.selected_ip}",
+            f"Authorization   : {auth_label}",
+        ]
+    )
+    if res.url_port is not None:
+        lines.append(
+            f"Port Policy     : URL port {res.url_port} is ignored; "
+            f"Nmap scan ports remain controlled by --ports ({effective_ports})"
+        )
+    lines.append("\nStarting Nmap scan...")
+    return "\n".join(lines)
+
+
 def format_scan_summary(scan_result: ScanResult) -> str:
     """Render a readable text summary of a parsed Nmap scan."""
     up_hosts = sum(1 for host in scan_result.hosts if host.status == "up")
@@ -166,6 +219,16 @@ def format_scan_summary(scan_result: ScanResult) -> str:
         f"Finished     : {scan_result.end_time or 'N/A'}",
         f"Hosts        : {len(scan_result.hosts)} total ({up_hosts} up)",
     ]
+    if scan_result.target_metadata:
+        orig_target = scan_result.target_metadata.get("original_target")
+        scanned_ip = scan_result.target_metadata.get("scanned_ip")
+        norm_host = scan_result.target_metadata.get("normalized_hostname")
+        if orig_target:
+            lines.append(f"User Target  : {orig_target}")
+        if norm_host:
+            lines.append(f"Hostname     : {norm_host}")
+        if scanned_ip:
+            lines.append(f"Scanned IP   : {scanned_ip}")
 
     if not scan_result.hosts:
         lines.append("\nNo hosts found in scan output.")
@@ -290,16 +353,32 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
+    authorized_target: AuthorizedScanTarget | None = None
     source_label: str
     if args.target is not None:
         if not args.scope:
             print(
-                "Error: --target requires --scope to declare the authorized CIDR network.",
+                "Error: --target requires --scope to declare the authorized CIDR network or exact hostname.",
                 file=sys.stderr,
             )
             return 1
         source_label = f"live scan of {args.target}"
         try:
+            authorized_target = prepare_scan_target(
+                args.target,
+                args.scope,
+                resolved_ip=args.resolved_ip,
+            )
+            if (
+                not authorized_target.resolution.is_ip_literal
+                or authorized_target.resolution.scheme is not None
+            ):
+                print(
+                    format_target_resolution(
+                        authorized_target,
+                        effective_ports=args.ports or DEFAULT_PORTS,
+                    )
+                )
             xml_text = run_nmap_scan(
                 args.target,
                 args.scope,
@@ -307,14 +386,22 @@ def main(argv: list[str] | None = None) -> int:
                 enable_os_detection=args.os_detect,
                 timeout=args.timeout,
                 nmap_path=args.nmap_path,
+                resolved_ip=args.resolved_ip,
+                authorized_target=authorized_target,
             )
-        except (ScannerError, ValueError) as exc:
+        except (ScannerError, TargetResolutionError, ValueError) as exc:
             print(f"Scan error: {exc}", file=sys.stderr)
             return 1
     else:
         if args.scope is not None:
             print(
                 "Error: --scope can only be used together with --target.",
+                file=sys.stderr,
+            )
+            return 1
+        if args.resolved_ip is not None:
+            print(
+                "Error: --resolved-ip can only be used together with --target.",
                 file=sys.stderr,
             )
             return 1
@@ -337,6 +424,9 @@ def main(argv: list[str] | None = None) -> int:
     except NmapParseError as exc:
         print(f"Error parsing Nmap XML ({source_label}): {exc}", file=sys.stderr)
         return 1
+
+    if authorized_target is not None:
+        scan_result.target_metadata = authorized_target.to_metadata_dict()
 
     print(format_scan_summary(scan_result))
 

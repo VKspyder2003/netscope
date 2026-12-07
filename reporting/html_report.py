@@ -256,6 +256,25 @@ def _render_overview_section(report: SecurityReport) -> str:
     meta = report.report_metadata
     scan = report.scan_metadata
     scope_display = meta.assessment_scope or "Not explicitly specified"
+    target_meta = scan.get("target_metadata")
+    target_meta_html = ""
+    if isinstance(target_meta, dict):
+        orig_target = target_meta.get("original_target") or "N/A"
+        norm_host = target_meta.get("normalized_hostname") or "N/A (IP literal)"
+        resolved_list = target_meta.get("resolved_addresses") or []
+        resolved_str = ", ".join(str(addr) for addr in resolved_list) or "N/A"
+        scanned_ip = target_meta.get("scanned_ip") or "N/A"
+        scope_type = target_meta.get("authorization_scope_type") or "N/A"
+        target_meta_html = (
+            '<div class="meta-grid" style="margin-top:10px;padding-top:10px;'
+            'border-top:1px solid #334155;">'
+            f"<div><strong>User Target:</strong> {_esc(orig_target)}</div>"
+            f"<div><strong>Target Hostname:</strong> {_esc(norm_host)}</div>"
+            f"<div><strong>Resolved IPs:</strong> {_esc(resolved_str)}</div>"
+            f"<div><strong>Scanned IP:</strong> {_esc(scanned_ip)}</div>"
+            f"<div><strong>Auth Scope Type:</strong> {_esc(scope_type)}</div>"
+            "</div>"
+        )
     return f"""
 <header class="report-header">
   <div class="brand">{_esc(meta.application_name)} Security Reporting</div>
@@ -268,6 +287,7 @@ def _render_overview_section(report: SecurityReport) -> str:
     <div><strong>Scanner:</strong> {_esc(scan.get('scanner') or 'N/A')} {_esc(scan.get('nmap_version') or '')}</div>
     <div><strong>Scan Window:</strong> {_esc(scan.get('start_time') or 'N/A')} &rarr; {_esc(scan.get('end_time') or 'N/A')}</div>
   </div>
+  {target_meta_html}
   <div style="margin-top:10px;font-size:0.85rem;color:#cbd5e1;">
     <strong>Scan Arguments:</strong> <code>{_esc(scan.get('args') or 'N/A')}</code>
   </div>

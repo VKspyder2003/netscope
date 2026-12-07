@@ -240,3 +240,87 @@ def test_run_nmap_scan_invalid_xml_stdout_rejected_by_parser(
     xml_output = run_nmap_scan("127.0.0.1", "127.0.0.1/32")
     with pytest.raises(NmapParseError):
         parse_nmap_xml(xml_output)
+
+
+def test_run_nmap_scan_pins_resolved_ip_without_reresolution(
+    monkeypatch: pytest.MonkeyPatch, multi_host_xml: str
+) -> None:
+    import socket
+
+    dns_calls = 0
+
+    def fake_getaddrinfo(
+        host: str, *_args: object, **_kwargs: object
+    ) -> list[tuple[int, int, int, str, tuple[str, int]]]:
+        nonlocal dns_calls
+        dns_calls += 1
+        assert host == "app.example.internal"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.113.45", 0))]
+
+    captured_cmd: list[str] = []
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+        captured_cmd.extend(cmd)
+        return SimpleNamespace(returncode=0, stdout=multi_host_xml, stderr="")
+
+    monkeypatch.setattr("target_resolver.socket.getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr("scanner.shutil.which", lambda _name: "/usr/bin/nmap")
+    monkeypatch.setattr("scanner.subprocess.run", fake_run)
+
+    xml_output = run_nmap_scan(
+        "https://app.example.internal:8443/admin?token=1#frag",
+        "app.example.internal",
+    )
+
+    assert xml_output == multi_host_xml
+    assert dns_calls == 1
+    assert captured_cmd == [
+        "/usr/bin/nmap",
+        "-sT",
+        "-sV",
+        "-n",
+        "-p",
+        DEFAULT_PORTS,
+        "-oX",
+        "-",
+        "203.0.113.45",
+    ]
+    assert "app.example.internal" not in captured_cmd
+    assert "8443" not in captured_cmd
+
+
+def test_run_nmap_scan_ipv6_resolved_target_uses_dash6(
+    monkeypatch: pytest.MonkeyPatch, multi_host_xml: str
+) -> None:
+    import socket
+
+    monkeypatch.setattr(
+        "target_resolver.socket.getaddrinfo",
+        lambda *_args, **_kwargs: [
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::77", 0, 0, 0))
+        ],
+    )
+    monkeypatch.setattr("scanner.shutil.which", lambda _name: "/usr/bin/nmap")
+
+    captured_cmd: list[str] = []
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+        captured_cmd.extend(cmd)
+        return SimpleNamespace(returncode=0, stdout=multi_host_xml, stderr="")
+
+    monkeypatch.setattr("scanner.subprocess.run", fake_run)
+
+    run_nmap_scan("https://[2001:db8::77]/status", "2001:db8::/64")
+
+    assert captured_cmd == [
+        "/usr/bin/nmap",
+        "-6",
+        "-sT",
+        "-sV",
+        "-n",
+        "-p",
+        DEFAULT_PORTS,
+        "-oX",
+        "-",
+        "2001:db8::77",
+    ]
