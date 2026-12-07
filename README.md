@@ -26,7 +26,7 @@ You can use NetScope in two ways:
   - Filtered ports (recorded as visibility observations, not false vulnerabilities)
   - Missing service, version, or OS identification coverage gaps
 - **Builds Reports (`reporting/`):** Prioritizes findings by severity and confidence, summarizes each host, documents scan visibility limits, and exports standalone HTML or JSON reports.
-- **Keeps Outputs Organized:** Any relative output filename you pass to `--output`, `--analysis-output`, or `--report-output` is automatically saved inside `reports_generated/` (which is ignored by Git).
+- **Keeps Outputs Organized:** Saved files go into `reports_generated/<target>/<YYYYMMDD_HHMMSS_IST>/` (ignored by Git) so scans of the same target stay grouped by time without overwriting older runs.
 
 ---
 
@@ -69,10 +69,16 @@ pip install -r requirements.txt
 python main.py --xml sample_scan.xml
 ```
 
-Save the parsed scan data as JSON (`reports_generated/results.json`):
+Save the parsed scan data as JSON (`reports_generated/sample-scan/<timestamp>_IST/scan-results.json`):
 
 ```bash
-python main.py --xml sample_scan.xml --output results.json
+python main.py --xml sample_scan.xml --output
+```
+
+Or pass your own filename (saved inside the same run folder as `custom.json`):
+
+```bash
+python main.py --xml sample_scan.xml --output custom.json
 ```
 
 ### 2. Run security analysis
@@ -83,24 +89,30 @@ Print the security findings summary in the terminal:
 python main.py --xml sample_scan.xml --analyze
 ```
 
-Save the analysis output separately (`reports_generated/analysis.json`):
+Save the analysis output separately (`reports_generated/sample-scan/<timestamp>_IST/analysis-results.json`):
 
 ```bash
-python main.py --xml sample_scan.xml --analyze --analysis-output analysis.json
+python main.py --xml sample_scan.xml --analyze --analysis-output
 ```
 
 ### 3. Generate HTML or JSON reports
 
-Generate a standalone HTML report (`reports_generated/report.html`):
+Generate a standalone HTML report (`reports_generated/sample-scan/<timestamp>_IST/security-report.html`):
 
 ```bash
-python main.py --xml sample_scan.xml --analyze --report-output report.html --report-format html
+python main.py --xml sample_scan.xml --analyze --report-output
 ```
 
-Generate a full JSON report (`reports_generated/report.json`):
+Generate a full JSON report (`reports_generated/sample-scan/<timestamp>_IST/security-report.json`):
 
 ```bash
-python main.py --xml sample_scan.xml --analyze --report-output report.json --report-format json
+python main.py --xml sample_scan.xml --analyze --report-output --report-format json
+```
+
+Save all three files together in one run folder:
+
+```bash
+python main.py --xml sample_scan.xml --output --analyze --analysis-output --report-output
 ```
 
 ### 4. Run a live Nmap scan
@@ -115,7 +127,7 @@ Scan a hostname or URL using an exact hostname scope:
 
 ```bash
 python main.py --target scanme.nmap.org --scope scanme.nmap.org --analyze
-python main.py --target https://scanme.nmap.org/example/path --scope scanme.nmap.org --analyze --report-output report.html
+python main.py --target https://scanme.nmap.org/example/path --scope scanme.nmap.org --analyze --report-output
 ```
 
 Scan a hostname verified against a CIDR scope:
@@ -132,6 +144,33 @@ python main.py --target example.com --scope example.com --resolved-ip 203.0.113.
 
 ---
 
+## Output Folder Layout
+
+Whenever you use `--output`, `--analysis-output`, or `--report-output` with a relative path (or no filename), NetScope creates one timestamped folder for that run inside `reports_generated/`:
+
+```text
+reports_generated/
+├── 192-168-29-27/
+│   └── 20261208_001845_IST/
+│       ├── scan-results.json
+│       ├── analysis-results.json
+│       └── security-report.html
+├── scanme-nmap-org/
+│   └── 20261208_023010_IST/
+│       ├── scan-results.json
+│       ├── analysis-results.json
+│       └── security-report.html
+└── sample-scan/
+    └── 20261208_031500_IST/
+        └── security-report.json
+```
+
+- **Folder name:** Taken from the target IP, normalized hostname (ignoring URL paths/queries), or XML filename stem (`sample_scan.xml` becomes `sample-scan`).
+- **Timestamp:** Uses `Asia/Kolkata` (`YYYYMMDD_HHMMSS_IST`). If two runs happen in the same second, `_2`, `_3`, etc. is appended automatically.
+- **Custom and absolute paths:** Passing a relative filename like `--output custom.json` keeps that filename inside the run folder. Passing an absolute path (such as `/tmp/custom.json` or `C:\temp\custom.json`) writes to that exact location instead.
+
+---
+
 ## Common CLI Options
 
 | Flag | Description |
@@ -144,11 +183,11 @@ python main.py --target example.com --scope example.com --resolved-ip 203.0.113.
 | `--timeout` | Scan timeout in seconds (default: `120`) |
 | `--os-detect` | Enable Nmap OS detection (`-O`) during a live scan |
 | `--nmap-path` | Explicit path to the `nmap` executable |
-| `-o`, `--output` | Export parsed scan data as JSON |
+| `-o`, `--output` | Export parsed scan data as JSON (defaults to `scan-results.json` if no name is given) |
 | `--json` | Print parsed scan JSON to stdout |
 | `--analyze` | Run the security analysis engine |
-| `--analysis-output` | Export analysis findings as JSON |
-| `--report-output` | Export a full security report (requires `--analyze`) |
+| `--analysis-output` | Export analysis findings as JSON (defaults to `analysis-results.json` if no name is given) |
+| `--report-output` | Export a full security report (requires `--analyze`; defaults to `security-report.html` or `security-report.json`) |
 | `--report-format` | `html` or `json` (guessed from file extension if omitted) |
 
 ---

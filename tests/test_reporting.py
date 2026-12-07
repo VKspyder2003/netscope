@@ -1,20 +1,25 @@
 from __future__ import annotations
 
 import copy
+from datetime import datetime, timezone
 import json
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from analysis import analyze_scan
 from models import Host, HostAddress, OSMatch, Port, ScanResult, Service
 from parser import parse_nmap_xml
 from reporting import (
     DEFAULT_REPORTS_DIR,
+    create_run_directory,
     export_html_report,
     export_json_report,
+    format_ist_timestamp,
     format_json_report,
     generate_security_report,
     render_html_report,
     resolve_output_path,
+    sanitize_target_name,
 )
 
 
@@ -293,3 +298,42 @@ def test_relative_exports_route_into_reports_generated(
     assert json_dest == Path("reports_generated/relative_report.json")
     assert (tmp_path / "reports_generated" / "relative_report.html").is_file()
     assert (tmp_path / "reports_generated" / "relative_report.json").is_file()
+
+
+def test_sanitize_target_name_and_ist_timestamp() -> None:
+    assert sanitize_target_name("192.168.29.27") == "192-168-29-27"
+    assert sanitize_target_name("SCANME.NMAP.ORG") == "scanme-nmap-org"
+    assert sanitize_target_name("sample_scan") == "sample-scan"
+    assert sanitize_target_name("2001:db8::1") == "2001-db8-1"
+
+    # 2026-12-07 18:48:45 UTC == 2026-12-08 00:18:45 IST (+05:30)
+    utc_dt = datetime(2026, 12, 7, 18, 48, 45, tzinfo=timezone.utc)
+    assert format_ist_timestamp(utc_dt) == "20261208_001845_IST"
+
+    ist_dt = datetime(2026, 12, 8, 1, 30, 5, tzinfo=ZoneInfo("Asia/Kolkata"))
+    assert format_ist_timestamp(ist_dt) == "20261208_013005_IST"
+
+
+def test_create_run_directory_handles_collisions_and_run_dir_resolution(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    fixed_dt = datetime(2026, 12, 8, 0, 18, 45, tzinfo=ZoneInfo("Asia/Kolkata"))
+
+    first = create_run_directory("192.168.29.27", now=fixed_dt)
+    second = create_run_directory("192.168.29.27", now=fixed_dt)
+    third = create_run_directory("192.168.29.27", now=fixed_dt)
+
+    assert first == Path("reports_generated/192-168-29-27/20261208_001845_IST")
+    assert second == Path("reports_generated/192-168-29-27/20261208_001845_IST_2")
+    assert third == Path("reports_generated/192-168-29-27/20261208_001845_IST_3")
+    assert first.is_dir() and second.is_dir() and third.is_dir()
+
+    # Custom filenames & no duplicate reports_generated/reports_generated/
+    assert resolve_output_path("custom.json", run_dir=first) == first / "custom.json"
+    assert (
+        resolve_output_path("reports_generated/custom.json", run_dir=first)
+        == first / "custom.json"
+    )
+    abs_override = tmp_path / "outside.json"
+    assert resolve_output_path(abs_override, run_dir=first) == abs_override

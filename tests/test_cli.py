@@ -422,22 +422,165 @@ def test_cli_relative_outputs_route_into_reports_generated(
             "--xml",
             str(xml_file),
             "--output",
-            "results.json",
+            "custom-scan.json",
             "--analyze",
             "--analysis-output",
-            "analysis.json",
+            "custom-analysis.json",
             "--report-output",
-            "report.html",
+            "custom-report.html",
             "--report-format",
             "html",
         ]
     )
 
     assert exit_code == 0
-    out_dir = tmp_path / "reports_generated"
-    assert (out_dir / "results.json").is_file()
-    assert (out_dir / "analysis.json").is_file()
-    assert (out_dir / "report.html").is_file()
+    target_dir = tmp_path / "reports_generated" / "multi-host"
+    run_dirs = [p for p in target_dir.iterdir() if p.is_dir()]
+    assert len(run_dirs) == 1
+    run_dir = run_dirs[0]
+    assert run_dir.name.endswith("_IST")
+    assert (run_dir / "custom-scan.json").is_file()
+    assert (run_dir / "custom-analysis.json").is_file()
+    assert (run_dir / "custom-report.html").is_file()
+
+
+def test_cli_standard_filenames_when_save_flags_have_no_explicit_value(
+    fixtures_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    xml_file = fixtures_dir / "multi_host.xml"
+
+    # HTML default report name + standard scan/analysis filenames
+    assert (
+        main(
+            [
+                "--xml",
+                str(xml_file),
+                "--output",
+                "--analyze",
+                "--analysis-output",
+                "--report-output",
+            ]
+        )
+        == 0
+    )
+
+    run_dirs = list((tmp_path / "reports_generated" / "multi-host").iterdir())
+    assert len(run_dirs) == 1
+    first_run = run_dirs[0]
+    assert (first_run / "scan-results.json").is_file()
+    assert (first_run / "analysis-results.json").is_file()
+    assert (first_run / "security-report.html").is_file()
+    assert not (first_run / "security-report.json").exists()
+
+    # JSON report format with --report-output without filename -> security-report.json
+    assert (
+        main(
+            [
+                "--xml",
+                str(xml_file),
+                "--analyze",
+                "--report-output",
+                "--report-format",
+                "json",
+            ]
+        )
+        == 0
+    )
+
+    all_runs = sorted((tmp_path / "reports_generated" / "multi-host").iterdir())
+    assert len(all_runs) == 2
+    second_run = [d for d in all_runs if d != first_run][0]
+    assert (second_run / "security-report.json").is_file()
+    # Unrequested artifacts must not be created
+    assert not (second_run / "scan-results.json").exists()
+    assert not (second_run / "analysis-results.json").exists()
+
+
+def test_cli_live_ip_and_url_create_expected_target_directories(
+    monkeypatch: pytest.MonkeyPatch,
+    multi_host_xml: str,
+    tmp_path: Path,
+) -> None:
+    import socket
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        "target_resolver.socket.getaddrinfo",
+        lambda *_args, **_kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.113.10", 0))
+        ],
+    )
+    monkeypatch.setattr("scanner.shutil.which", lambda _name: "/usr/bin/nmap")
+    monkeypatch.setattr(
+        "scanner.subprocess.run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0, stdout=multi_host_xml, stderr=""
+        ),
+    )
+
+    # IP target -> 192-168-29-27
+    assert (
+        main(
+            [
+                "--target",
+                "192.168.29.27",
+                "--scope",
+                "192.168.29.27/32",
+                "--output",
+            ]
+        )
+        == 0
+    )
+    ip_runs = list((tmp_path / "reports_generated" / "192-168-29-27").iterdir())
+    assert len(ip_runs) == 1
+    assert (ip_runs[0] / "scan-results.json").is_file()
+
+    # URL target -> normalized hostname scanme-nmap-org (no URL path/query)
+    assert (
+        main(
+            [
+                "--target",
+                "https://scanme.nmap.org/example/path?foo=bar",
+                "--scope",
+                "scanme.nmap.org",
+                "--output",
+                "--analyze",
+                "--analysis-output",
+                "--report-output",
+            ]
+        )
+        == 0
+    )
+    url_runs = list((tmp_path / "reports_generated" / "scanme-nmap-org").iterdir())
+    assert len(url_runs) == 1
+    assert (url_runs[0] / "scan-results.json").is_file()
+    assert (url_runs[0] / "analysis-results.json").is_file()
+    assert (url_runs[0] / "security-report.html").is_file()
+
+
+def test_cli_absolute_paths_do_not_create_empty_reports_generated_dir(
+    fixtures_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work_dir = tmp_path / "cwd"
+    work_dir.mkdir()
+    monkeypatch.chdir(work_dir)
+    xml_file = fixtures_dir / "multi_host.xml"
+    ext_out = tmp_path / "external" / "scan.json"
+
+    assert main(["--xml", str(xml_file), "--output", str(ext_out)]) == 0
+    assert ext_out.is_file()
+    assert not (work_dir / "reports_generated").exists()
+
+
+def test_cli_without_save_flags_creates_no_files(
+    fixtures_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    xml_file = fixtures_dir / "multi_host.xml"
+
+    assert main(["--xml", str(xml_file), "--analyze"]) == 0
+    assert not (tmp_path / "reports_generated").exists()
 
 
 def test_cli_hostname_and_url_scan_preserves_target_identity_and_runs_once(

@@ -8,6 +8,11 @@ from analysis import AnalysisReport, Finding, SEVERITY_ORDER, analyze_scan
 from models import Host, Port, ScanResult
 from parser import NmapParseError, parse_nmap_xml
 from reporting import (
+    STANDARD_ANALYSIS_FILENAME,
+    STANDARD_REPORT_HTML_FILENAME,
+    STANDARD_REPORT_JSON_FILENAME,
+    STANDARD_SCAN_FILENAME,
+    create_run_directory,
     export_html_report,
     export_json_report,
     generate_security_report,
@@ -26,6 +31,7 @@ from target_resolver import (
 )
 
 SUPPORTED_REPORT_FORMATS = {"html", "json"}
+_AUTO_REPORT_OUTPUT = object()
 
 
 def build_cli_parser() -> argparse.ArgumentParser:
@@ -89,8 +95,13 @@ def build_cli_parser() -> argparse.ArgumentParser:
     cli.add_argument(
         "-o",
         "--output",
+        nargs="?",
+        const=STANDARD_SCAN_FILENAME,
         default=None,
-        help="Optional path to export the structured scan results as JSON",
+        help=(
+            "Export parsed scan results as JSON "
+            f"(defaults to {STANDARD_SCAN_FILENAME} inside the run folder when no filename is given)"
+        ),
     )
     cli.add_argument(
         "--json",
@@ -104,13 +115,24 @@ def build_cli_parser() -> argparse.ArgumentParser:
     )
     cli.add_argument(
         "--analysis-output",
+        nargs="?",
+        const=STANDARD_ANALYSIS_FILENAME,
         default=None,
-        help="Optional path to export the structured security analysis report as JSON",
+        help=(
+            "Export structured security analysis results as JSON "
+            f"(defaults to {STANDARD_ANALYSIS_FILENAME} inside the run folder when no filename is given)"
+        ),
     )
     cli.add_argument(
         "--report-output",
+        nargs="?",
+        const=_AUTO_REPORT_OUTPUT,
         default=None,
-        help="Optional path to export a comprehensive security assessment report (requires --analyze)",
+        help=(
+            "Export a comprehensive security assessment report (requires --analyze; "
+            f"defaults to {STANDARD_REPORT_HTML_FILENAME} or {STANDARD_REPORT_JSON_FILENAME} "
+            "inside the run folder when no filename is given)"
+        ),
     )
     cli.add_argument(
         "--report-format",
@@ -305,33 +327,76 @@ def _read_xml_file(xml_path: Path) -> str:
     return xml_path.read_text(encoding="utf-8")
 
 
-def _write_json_file(output_path: Path, content: str, label: str) -> None:
-    """Write formatted JSON content to disk inside reports_generated/ when relative."""
-    destination = resolve_output_path(output_path)
+def _write_json_file(
+    output_path: Path,
+    content: str,
+    label: str,
+    *,
+    run_dir: Path | None = None,
+) -> None:
+    """Write formatted JSON content to disk inside the run directory when relative."""
+    destination = resolve_output_path(output_path, run_dir=run_dir)
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(content + "\n", encoding="utf-8")
     print(f"\nExported {label} to {destination.resolve()}")
 
 
-def _resolve_report_options(args: argparse.Namespace) -> tuple[bool, str | None]:
-    """Validate report CLI options and resolve the target report format."""
-    if args.report_format is not None and not args.report_output:
+def _get_run_dir_for_path(
+    output_path: str | Path,
+    target_label: str,
+    cached_run_dir: Path | None,
+) -> Path | None:
+    """Lazily create a single run directory when a relative output path is requested."""
+    raw = str(output_path).strip()
+    if not raw or raw in {".", "./", ".\\"}:
+        raise ValueError("Output path cannot be empty.")
+    if Path(raw).is_absolute():
+        return cached_run_dir
+    if cached_run_dir is not None:
+        return cached_run_dir
+    return create_run_directory(target_label)
+
+
+def _resolve_report_options(
+    args: argparse.Namespace,
+) -> tuple[bool, str | None, str | None]:
+    """Validate report CLI options and resolve format and destination filename."""
+    if args.report_format is not None and args.report_output is None:
         raise ValueError(
             "--report-format requires --report-output to specify the destination file."
         )
 
     if args.report_output is None:
-        return False, None
+        return False, None, None
 
     if not args.analyze:
         raise ValueError(
             "--report-output requires --analyze to generate a security assessment report."
         )
 
+    if args.report_output is _AUTO_REPORT_OUTPUT:
+        fmt = (
+            args.report_format.strip().lower()
+            if args.report_format is not None
+            else "html"
+        )
+        if fmt not in SUPPORTED_REPORT_FORMATS:
+            raise ValueError(
+                f"Unsupported report format '{args.report_format}'. "
+                f"Supported formats: {', '.join(sorted(SUPPORTED_REPORT_FORMATS))}."
+            )
+        default_name = (
+            STANDARD_REPORT_JSON_FILENAME
+            if fmt == "json"
+            else STANDARD_REPORT_HTML_FILENAME
+        )
+        return True, fmt, default_name
+
+    raw_output = str(args.report_output)
     if args.report_format is not None:
         fmt = args.report_format.strip().lower()
     else:
-        fmt = "json" if Path(args.report_output).suffix.lower() == ".json" else "html"
+        fmt = "json" if Path(raw_output).suffix.lower() == ".json" else "html"
 
     if fmt not in SUPPORTED_REPORT_FORMATS:
         raise ValueError(
@@ -339,7 +404,7 @@ def _resolve_report_options(args: argparse.Namespace) -> tuple[bool, str | None]
             f"Supported formats: {', '.join(sorted(SUPPORTED_REPORT_FORMATS))}."
         )
 
-    return True, fmt
+    return True, fmt, raw_output
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -348,12 +413,13 @@ def main(argv: list[str] | None = None) -> int:
     args = cli.parse_args(argv)
 
     try:
-        should_generate_report, report_format = _resolve_report_options(args)
+        should_generate_report, report_format, report_output_target = _resolve_report_options(args)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
     authorized_target: AuthorizedScanTarget | None = None
+    run_target_label: str
     source_label: str
     if args.target is not None:
         if not args.scope:
@@ -368,6 +434,10 @@ def main(argv: list[str] | None = None) -> int:
                 args.target,
                 args.scope,
                 resolved_ip=args.resolved_ip,
+            )
+            run_target_label = (
+                authorized_target.resolution.hostname
+                or authorized_target.resolution.normalized_target
             )
             if (
                 not authorized_target.resolution.is_ip_literal
@@ -407,6 +477,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         xml_path = Path(args.xml or "sample_scan.xml")
         source_label = str(xml_path)
+        run_target_label = xml_path.stem
         try:
             xml_text = _read_xml_file(xml_path)
         except (
@@ -433,25 +504,35 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print("\n" + scan_result.to_json(indent=2))
 
-    if args.output:
+    run_dir: Path | None = None
+
+    if args.output is not None:
         output_path = Path(args.output)
         try:
-            _write_json_file(output_path, scan_result.to_json(indent=2), "JSON results")
+            run_dir = _get_run_dir_for_path(output_path, run_target_label, run_dir)
+            _write_json_file(
+                output_path,
+                scan_result.to_json(indent=2),
+                "JSON results",
+                run_dir=run_dir,
+            )
         except (OSError, ValueError) as exc:
             print(f"Error writing JSON output '{output_path}': {exc}", file=sys.stderr)
             return 1
 
-    if args.analyze or args.analysis_output:
+    if args.analyze or args.analysis_output is not None:
         analysis_report = analyze_scan(scan_result)
         if args.analyze:
             print(format_analysis_summary(analysis_report))
-        if args.analysis_output:
+        if args.analysis_output is not None:
             analysis_path = Path(args.analysis_output)
             try:
+                run_dir = _get_run_dir_for_path(analysis_path, run_target_label, run_dir)
                 _write_json_file(
                     analysis_path,
                     analysis_report.to_json(indent=2),
                     "analysis report JSON",
+                    run_dir=run_dir,
                 )
             except (OSError, ValueError) as exc:
                 print(
@@ -460,18 +541,23 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 1
 
-        if should_generate_report and args.report_output:
+        if should_generate_report and report_output_target is not None and report_format is not None:
             security_report = generate_security_report(
                 scan_result,
                 analysis_report,
                 scope=args.scope,
             )
-            report_path = Path(args.report_output)
+            report_path = Path(report_output_target)
             try:
+                run_dir = _get_run_dir_for_path(report_path, run_target_label, run_dir)
                 if report_format == "json":
-                    saved = export_json_report(security_report, report_path)
+                    saved = export_json_report(
+                        security_report, report_path, run_dir=run_dir
+                    )
                 else:
-                    saved = export_html_report(security_report, report_path)
+                    saved = export_html_report(
+                        security_report, report_path, run_dir=run_dir
+                    )
             except (OSError, ValueError) as exc:
                 print(
                     f"Error writing {report_format.upper()} report '{report_path}': {exc}",

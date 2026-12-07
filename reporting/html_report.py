@@ -636,9 +636,14 @@ def render_html_report(report: SecurityReport) -> str:
 """
 
 
-def export_html_report(report: SecurityReport, output_path: str | Path) -> Path:
+def export_html_report(
+    report: SecurityReport,
+    output_path: str | Path,
+    *,
+    run_dir: str | Path | None = None,
+) -> Path:
     """Write a standalone HTML SecurityReport document to disk."""
-    destination = resolve_output_path(output_path)
+    destination = resolve_output_path(output_path, run_dir=run_dir)
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(render_html_report(report), encoding="utf-8")
     return destination
