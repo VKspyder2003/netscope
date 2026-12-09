@@ -1,12 +1,12 @@
 # NetScope
 
-NetScope is a Python command-line tool built around Nmap. Instead of leaving you with raw Nmap output, it parses scan results into structured data, checks for common network exposures and scan gaps, and exports clean JSON or HTML reports.
+NetScope is a network security assessment platform built around Nmap. It can run either as a **local full-stack web application** (React + FastAPI) or directly from the **Python CLI**. Instead of leaving you with raw Nmap output, NetScope parses scan results into structured data, runs deterministic security checks, prioritizes findings, and exports standalone JSON and HTML reports.
 
 You can use NetScope in two ways:
 - **Offline mode:** Parse, analyze, and report on an existing Nmap XML file (works on Windows without Nmap installed).
 - **Live scan mode:** Run a controlled Nmap scan against an authorized IP address, hostname, or HTTP/HTTPS URL.
 
-> **Authorized use only:** NetScope requires an explicit `--scope` for every live scan so targets cannot be scanned accidentally without declared authorization.
+> **Authorized use only:** NetScope requires an explicit `--scope` / `scope` for every live scan so targets cannot be scanned accidentally without declared authorization.
 
 ---
 
@@ -30,10 +30,29 @@ You can use NetScope in two ways:
 
 ---
 
-## Project Structure
+## Monorepo Structure
 
 ```text
 netscope/
+├── frontend/              # React + TypeScript + Vite + Material UI web dashboard
+│   ├── src/
+│   │   ├── components/    # Reusable UI components, layout, and execution cards
+│   │   ├── hooks/         # Backend health polling hook
+│   │   ├── layouts/       # Responsive sidebar + header shell
+│   │   ├── pages/         # Dashboard, NewScan, Hosts, Findings, Reports, Settings
+│   │   ├── routes/        # React Router routes
+│   │   ├── services/      # Typed API client modules
+│   │   ├── theme/         # Centralized MUI theme & severity colors
+│   │   └── types/         # TypeScript API interfaces
+│   └── package.json
+├── backend/               # FastAPI adapter wrapping the existing NetScope engine
+│   ├── api/routes/        # /api/health, /api/scans, /api/reports endpoints
+│   ├── jobs/              # Thread-safe in-memory scan job manager & bounded worker pool
+│   ├── schemas/           # Pydantic request/response schemas
+│   ├── services/          # Scan, result, and report adapters
+│   ├── tests/             # FastAPI TestClient API tests
+│   ├── app.py             # FastAPI app entrypoint
+│   └── config.py          # Local-only backend configuration
 ├── main.py                # CLI entry point
 ├── scanner.py             # Nmap discovery, command building, and execution
 ├── target_resolver.py     # IP/hostname/URL normalization, DNS resolution, and scope checks
@@ -41,27 +60,72 @@ netscope/
 ├── models.py              # Core scan dataclasses
 ├── analysis/              # Rule-based security analysis engine
 ├── reporting/             # Prioritization, JSON/HTML report generators, output path handling
-├── tests/                 # Pytest unit and integration tests
+├── tests/                 # Core engine and CLI pytest suite
 ├── sample_scan.xml        # Sample Nmap XML file for testing without Nmap
 └── requirements.txt       # Python dependencies
 ```
 
 ---
 
-## Setup
+## Architecture & Tech Stack
 
-1. Make sure you have **Python 3.10+** installed.
-2. Install the test dependency (all core features use Python's standard library):
+- **Frontend (`frontend/`):** React 18, TypeScript (strict), Vite, Material UI, React Router. Communicates with `/api/*` via a Vite dev proxy.
+- **Backend (`backend/`):** Python, FastAPI, Uvicorn, Pydantic. Reuses `target_resolver.py`, `scanner.py`, `parser.py`, `analysis/`, and `reporting/` without duplicating scanning or analysis logic.
+- **Core Engine (root):** Standard-library Python modules (`tzdata` on Windows for `Asia/Kolkata` timestamps).
+
+---
+
+## Setup & Running Locally
+
+### Prerequisites
+
+- **Python 3.10+**
+- **Node.js 20+** and **npm** (for the web frontend)
+- **Nmap** on `PATH` (optional; only needed for live scans — XML imports, analysis, reporting, and all automated tests work without Nmap)
+
+### 1. Install Python dependencies
 
 ```bash
 pip install -r requirements.txt
 ```
 
-3. For live scanning (`--target`), install **Nmap** and make sure `nmap` is available on your system `PATH` (or pass `--nmap-path`). You do not need Nmap to parse XML files, run analysis, generate reports, or run the test suite.
+### 2. Run the Full-Stack Web Application
+
+Open two terminals from the repository root:
+
+**Terminal 1 — FastAPI backend (`http://127.0.0.1:8000`):**
+
+```bash
+python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
+```
+
+FastAPI interactive API documentation is available at `http://127.0.0.1:8000/docs`.
+
+**Terminal 2 — React + Vite frontend (`http://127.0.0.1:5173`):**
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open `http://127.0.0.1:5173` in your browser. From the web UI you can:
+1. Check backend and Nmap readiness in the header badge.
+2. Start an authorized live scan or import an existing `.xml` Nmap file on **New Scan**.
+3. Track real-time job status and stage (`queued` → `nmap_scanning` → `parsing_xml` → `analyzing_findings` → `generating_reports` → `completed`).
+4. Inspect hosts, ports, services, and OS matches in **Hosts & Services**.
+5. Filter evidence-backed findings in **Security Findings**.
+6. View or download generated HTML/JSON reports in **Reports**.
+
+### Limitations & Security Notes
+
+- **Local-only defaults:** The backend binds to `127.0.0.1` by default (`CORS` restricted to `localhost:5173` / `127.0.0.1:5173`) and does not include user authentication. Do not expose it directly on untrusted networks.
+- **In-memory job state:** Scan job status and results live in backend memory for the current session and clear on backend restart. Files saved in `reports_generated/` remain on disk and stay available in the **Reports** page.
+- **Controlled Nmap profile:** Live scans enforce explicit `--scope` / `scope` validation, pin DNS once to the validated IP, and never execute `shell=True`.
 
 ---
 
-## Usage Examples
+## CLI Usage Examples
 
 ### 1. Parse an Nmap XML file
 
